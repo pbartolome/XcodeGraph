@@ -362,14 +362,13 @@ struct PBXTargetMapper: PBXTargetMapping {
         guard let fileSystemSynchronizedGroups = pbxTarget.fileSystemSynchronizedGroups else { return [] }
         var sources: [SourceFile] = []
         for fileSystemSynchronizedGroup in fileSystemSynchronizedGroups {
-            if let path = fileSystemSynchronizedGroup.path {
+            if let directory = try resolvedPath(for: fileSystemSynchronizedGroup, xcodeProj: xcodeProj) {
                 let membershipExceptions = membershipExceptions(for: fileSystemSynchronizedGroup)
                 let additionalCompilerFlagsByRelativePath: [String: String]? = fileSystemSynchronizedGroup.exceptions?
                     .reduce(into: [:]) { acc, element in
                         guard let element = element as? PBXFileSystemSynchronizedBuildFileExceptionSet else { return }
                         acc.merge(element.additionalCompilerFlagsByRelativePath ?? [:], uniquingKeysWith: { $1 })
                     }
-                let directory = xcodeProj.srcPath.appending(component: path)
                 let groupSources = try await globFiles(
                     directory: directory,
                     include: [
@@ -381,7 +380,8 @@ struct PBXTargetMapper: PBXTargetMapping {
                     membershipExceptions: membershipExceptions
                 )
                 .filter { path in
-                    !packages.contains(where: { $0.isAncestor(of: path) })
+                    let externalPackageRoots = packages.filter { !$0.isAncestor(of: xcodeProj.srcPath) }
+                    return !externalPackageRoots.contains(where: { $0.isAncestor(of: path) })
                 }
                 .map {
                     SourceFile(
@@ -402,8 +402,7 @@ struct PBXTargetMapper: PBXTargetMapping {
         let fileSystemSynchronizedGroups = pbxTarget.fileSystemSynchronizedGroups ?? []
         var resources: [ResourceFileElement] = []
         for fileSystemSynchronizedGroup in fileSystemSynchronizedGroups {
-            guard let path = fileSystemSynchronizedGroup.path else { continue }
-            let directory = xcodeProj.srcPath.appending(component: path)
+            guard let directory = try resolvedPath(for: fileSystemSynchronizedGroup, xcodeProj: xcodeProj) else { continue }
             let membershipExceptions = membershipExceptions(for: fileSystemSynchronizedGroup)
 
             let groupResources = try await globFiles(
@@ -432,8 +431,7 @@ struct PBXTargetMapper: PBXTargetMapping {
         let fileSystemSynchronizedGroups = pbxTarget.fileSystemSynchronizedGroups ?? []
         var frameworks: [TargetDependency] = []
         for fileSystemSynchronizedGroup in fileSystemSynchronizedGroups {
-            guard let path = fileSystemSynchronizedGroup.path else { continue }
-            let directory = xcodeProj.srcPath.appending(component: path)
+            guard let directory = try resolvedPath(for: fileSystemSynchronizedGroup, xcodeProj: xcodeProj) else { continue }
             let membershipExceptions = membershipExceptions(for: fileSystemSynchronizedGroup)
             let attributesByRelativePath = fileSystemSynchronizedGroup.exceptions?
                 .compactMap { $0 as? PBXFileSystemSynchronizedBuildFileExceptionSet }.reduce([:]) { acc, element in
@@ -471,8 +469,7 @@ struct PBXTargetMapper: PBXTargetMapping {
         var privateHeaders = headers?.private ?? []
         var projectHeaders = headers?.project ?? []
         for fileSystemSynchronizedGroup in fileSystemSynchronizedGroups {
-            guard let path = fileSystemSynchronizedGroup.path else { continue }
-            let directory = xcodeProj.srcPath.appending(component: path)
+            guard let directory = try resolvedPath(for: fileSystemSynchronizedGroup, xcodeProj: xcodeProj) else { continue }
             for synchronizedBuildFileSystemExceptionSet in fileSystemSynchronizedGroup.exceptions?
                 .compactMap({ $0 as? PBXFileSystemSynchronizedBuildFileExceptionSet }) ?? []
             {
@@ -509,6 +506,19 @@ struct PBXTargetMapper: PBXTargetMapping {
         } else {
             return headers
         }
+    }
+
+    private func resolvedPath(
+        for fileSystemSynchronizedGroup: PBXFileSystemSynchronizedRootGroup,
+        xcodeProj: XcodeProj
+    ) throws -> AbsolutePath? {
+        if let fullPath = try fileSystemSynchronizedGroup.fullPath(sourceRoot: xcodeProj.srcPathString) {
+            return try AbsolutePath(validating: fullPath)
+        }
+        if let path = fileSystemSynchronizedGroup.path {
+            return xcodeProj.srcPath.appending(component: path)
+        }
+        return nil
     }
 
     private func membershipExceptions(for fileSystemSynchronizedGroup: PBXFileSystemSynchronizedRootGroup) -> Set<String> {
